@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#020307">
+<title>Moonlight · A Letter in Stars</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#020307;font-family:Georgia,'Times New Roman',serif}
+body{touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+.vignette{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 48%,transparent 25%,rgba(0,0,0,.3) 72%,#000 120%)}
+.topline{position:fixed;top:calc(20px + env(safe-area-inset-top));left:0;right:0;text-align:center;color:rgba(220,231,255,.42);font:9px/1.5 Arial,sans-serif;letter-spacing:.36em;text-transform:uppercase;pointer-events:none}
+.sound{position:fixed;right:18px;top:calc(15px + env(safe-area-inset-top));width:36px;height:36px;border:1px solid rgba(220,230,255,.18);border-radius:50%;background:rgba(255,255,255,.05);color:#e8efff;font-size:15px;display:grid;place-items:center;cursor:pointer;z-index:10}
+.sound:active{transform:scale(.92)}
+.caption{position:fixed;left:50%;bottom:calc(32px + env(safe-area-inset-bottom));transform:translateX(-50%);width:min(90vw,520px);text-align:center;color:rgba(232,238,255,.58);font:10px/1.75 Arial,sans-serif;letter-spacing:.22em;text-transform:uppercase;pointer-events:none;transition:opacity .9s}
+.caption strong{display:block;color:rgba(245,247,255,.94);font:clamp(15px,4vw,21px)/1.5 Georgia,serif;letter-spacing:.1em;font-weight:400;text-shadow:0 0 18px rgba(196,215,255,.45)}
+.hint{position:fixed;bottom:calc(11px + env(safe-area-inset-bottom));left:0;right:0;text-align:center;color:rgba(220,230,255,.26);font:8px Arial,sans-serif;letter-spacing:.2em;pointer-events:none}
+.flash{position:fixed;inset:0;background:#e9efff;opacity:0;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div class="vignette"></div>
+<div class="topline">A LITTLE UNIVERSE · MADE OF FEELINGS</div>
+<button class="sound" id="sound" aria-label="Toggle ambient sound">♪</button>
+<div class="caption" id="caption"><strong>Some feelings are beyond words.</strong> A LITTLE UNIVERSE, MADE JUST FOR YOU</div>
+<div class="hint" id="hint">SLIDE TO MOVE · TAP TO SCATTER STARS</div>
+<div class="flash" id="flash"></div>
+
+<script>
+(()=>{
+const canvas = document.getElementById('scene');
+const ctx = canvas.getContext('2d', { alpha: false });
+const caption = document.getElementById('caption');
+const hint = document.getElementById('hint');
+const flash = document.getElementById('flash');
+
+let W, H, D, cx, cy, isMobile = false;
+let bgStars = [], floor = [], morphParticles = [];
+let phraseTargets = [], heartTargets = [], sigTargets = [];
+let phase = 0, phaseStart = performance.now();
+let pointer = { x: 0, y: 0, tx: 0, ty: 0 };
+let audio = null, osc = null, gain = null, soundOn = false;
+
+const phrases = [
+  'you outshine the quiet stars',
+  'just want to look at you',
+  'my little joy',
+  'so glad it’s you',
+  'stay a little longer',
+  'all my feelings are you'
+];
+
+const rand = (a, b) => a + Math.random() * (b - a);
+
+function sampleTextPoints(drawFn, step = 2) {
+  const off = document.createElement('canvas');
+  off.width = Math.floor(W);
+  off.height = Math.floor(H);
+  const octx = off.getContext('2d');
+  drawFn(octx);
+
+  const img = octx.getImageData(0, 0, off.width, off.height).data;
+  const pts = [];
+  for (let y = 0; y < off.height; y += step) {
+    for (let x = 0; x < off.width; x += step) {
+      const alpha = img[(y * off.width + x) * 4 + 3];
+      if (alpha > 105) {
+        pts.push({
+          x: x - cx,
+          y: y - cy,
+          z: rand(-0.06, 0.06)
+        });
+      }
+    }
+  }
+  for (let i = pts.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pts[i], pts[j]] = [pts[j], pts[i]];
+  }
+  return pts;
+}
+
+function buildTargets() {
+  // 手机端采样步长设为2，确保小屏幕文字笔画清晰完整
+  const step = isMobile ? 2 : 3;
+
+  // 1. 漂浮短句粒子采样（手机竖屏采用更舒展的错落排布）
+  phraseTargets = sampleTextPoints((octx) => {
+    octx.textAlign = 'center';
+    octx.textBaseline = 'middle';
+    octx.fillStyle = '#ffffff';
+
+    const positions = isMobile
+      ? [[-0.06, -0.27], [0.06, -0.16], [-0.12, -0.05], [0.12, 0.05], [-0.05, 0.16], [0.03, 0.27]]
+      : [[-0.27, -0.23], [0.02, -0.14], [0.28, -0.21], [0.29, 0.11], [-0.24, 0.14], [0.0, 0.26]];
+
+    const spreadW = isMobile ? W * 0.72 : Math.min(W * 0.84, 560);
+    const baseSize = isMobile ? Math.max(17, W * 0.048) : Math.max(16, Math.min(30, W * 0.032));
+
+    phrases.forEach((str, i) => {
+      const p = positions[i];
+      const px = cx + p[0] * spreadW;
+      const py = cy + p[1] * H;
+      const isHighlight = (i === 2 || i === 5);
+      octx.font = `${isHighlight ? '700' : '600'} ${isHighlight ? baseSize * 1.14 : baseSize}px Georgia, serif`;
+      octx.fillText(str, px, py);
+    });
+  }, step);
+
+  // 2. “To 付芬芬”落款粒子采样
+  sigTargets = sampleTextPoints((octx) => {
+    octx.textAlign = 'center';
+    octx.textBaseline = 'middle';
+    octx.fillStyle = '#ffffff';
+    const fontSize = isMobile ? Math.max(36, W * 0.11) : Math.max(38, Math.min(64, W * 0.088));
+    octx.font = `600 ${fontSize}px Georgia, "PingFang SC", "Microsoft YaHei", serif`;
+    octx.fillText('To 付芬芬', cx, cy + Math.min(H * 0.19, 140));
+  }, 2);
+
+  // 3. 手机端自动控制粒子上限，保证中低端机型满帧不发烫
+  const cap = isMobile ? 2200 : 3200;
+  const maxCount = Math.min(cap, Math.max(1600, phraseTargets.length, sigTargets.length));
+
+  heartTargets = [];
+  for (let i = 0; i < maxCount; i++) {
+    const t = rand(0, Math.PI * 2);
+    const hx = 16 * Math.pow(Math.sin(t), 3) / 18;
+    const hy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 18;
+    const shell = Math.pow(Math.random(), 0.45);
+    heartTargets.push({
+      x: hx * shell,
+      y: hy * shell,
+      z: rand(-0.25, 0.25) * (1 - shell * 0.35)
+    });
+  }
+
+  morphParticles = Array.from({ length: maxCount }, (_, i) => {
+    const startAngle = rand(0, Math.PI * 2);
+    const startDist = rand(Math.max(W, H) * 0.35, Math.max(W, H) * 0.85);
+    return {
+      x: Math.cos(startAngle) * startDist,
+      y: Math.sin(startAngle) * startDist,
+      z: rand(-0.5, 0.5),
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      r: isMobile ? rand(0.75, 1.55) : rand(0.65, 1.65),
+      seed: rand(0, 100),
+      ease: rand(0.024, 0.05),
+      delay: rand(0, 1300),
+      idx: i
+    };
+  });
+}
+
+function makeStars() {
+  const count = isMobile ? 480 : Math.min(900, Math.floor(W * H / 800));
+  bgStars = Array.from({ length: count }, () => ({
+    x: rand(-W * 0.65, W * 0.65),
+    y: rand(-H * 0.6, H * 0.55),
+    z: rand(0.15, 1),
+    r: rand(0.4, 1.5),
+    h: rand(195, 230),
+    a: rand(0.25, 0.85),
+    tw: rand(0, 7)
+  }));
+}
+
+function makeFloor() {
+  const count = isMobil
